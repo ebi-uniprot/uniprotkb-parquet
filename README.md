@@ -28,7 +28,7 @@ The first `connect()` over the network takes 15–30 seconds. `@2026_04` pins th
 
 Six tables, each split into a Swiss-Prot and a TrEMBL directory (`review_status=swissprot|trembl`, Hive partitioning):
 
-| Table | Grain | Rows (2026_04) | Parquet (2026_04) |
+| Table | Description | Rows (2026_04) | File size (2026_04) |
 | --- | --- | --- | --- |
 | `entries` | One row per protein | 154.2M | 52.1 GB |
 | `features` | One row per positional annotation | 642.6M | 7.6 GB |
@@ -57,22 +57,189 @@ lake/
 - A Swiss-Prot-only read never opens a TrEMBL file. `reviewed` is also stored in every file.
 - There is no organism partition: organisms differ hugely in size, and the sort already keeps each one together.
 
+### Column reference
+
+Shortcut columns (snake_case) come first, then source columns (camelCase: UniProt's JSON keys). A source column is there only if some element of the input has that key. The descriptions follow the [UniProtKB user manual](https://www.uniprot.org/help/uniprotkb_manual), and each links to the help article it comes from. Each release's `SCHEMA.md` lists every column with its type and source path.
+
 <details>
-<summary>Column reference</summary>
+<summary><b>entries</b></summary>
 
-Shortcut columns first, then the **source** columns. A source column appears only if some element of the input has that key. The release's `SCHEMA.md` lists every column with its type, source path and description.
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | Primary (citable) accession number: a stable identifier, to be used to cite the entry (e.g. P05067) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `id` | Entry name: a mnemonic identifier (e.g. A4_HUMAN), not stable between releases | [Entry name](https://www.uniprot.org/help/entry_name) |
+| `reviewed` | True if the entry was manually annotated and reviewed (Swiss-Prot), false if computer-annotated (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the source organism (e.g. 9606) | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
+| `organism_scientific_name` | Scientific name of the source organism | [Organism](https://www.uniprot.org/help/organism-name) |
+| `gene_primary` | The 'Name' of each gene coding for the protein; NULL for a gene with only ordered locus or ORF names | [Gene names](https://www.uniprot.org/help/gene_name) |
+| `protein_name_primary` | The recommended name (Swiss-Prot) or submitted name (TrEMBL) of the protein | [Protein names](https://www.uniprot.org/help/protein_names) |
+| `length` | Number of amino acids in the canonical sequence | [Sequence length](https://www.uniprot.org/help/sequence_length) |
+| `gene_synonym` | Gene name synonyms, across all genes | [Gene names](https://www.uniprot.org/help/gene_name) |
+| `alt_protein_names` | Alternative names of the protein | [Protein names](https://www.uniprot.org/help/protein_names) |
+| `ec` | Enzyme Commission (EC) numbers in the protein's names, including its domains' and chains', as in REST's `ec` | [Protein names](https://www.uniprot.org/help/protein_names), [Catalytic activity](https://www.uniprot.org/help/catalytic_activity) |
+| `division` | Taxonomic division, derived from the lineage: `archaea`, `bacteria`, `fungi`, `human`, `invertebrates`, `mammals`, `plants`, `rodents`, `vertebrates`, `viruses` or `unclassified`. An approximation of the divisions of UniProt's FTP files, not yet checked against them | [taxonomic_divisions README](https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/taxonomic_divisions/README) |
+| `go_id` | Gene Ontology (GO) term IDs (e.g. GO:0005634) | [Gene Ontology (GO)](https://www.uniprot.org/help/gene_ontology) |
+| `go_terms` | GO annotations as `{id, aspect, term, evidence_type}`; aspect is P (biological process), F (molecular function) or C (cellular component) | [Gene Ontology (GO)](https://www.uniprot.org/help/gene_ontology) |
+| `xref_dbs` | Databases the entry has cross-references to (e.g. PDB, Ensembl) | [Cross-references section](https://www.uniprot.org/help/cross_references_section) |
+| `proteome_id` | Proteome identifiers (UPIDs: 'UP' and 9 digits) of the proteomes the protein belongs to | [Proteome identifier](https://www.uniprot.org/help/proteome_id) |
+| `keywordid` | Keyword IDs (e.g. KW-0418), from UniProtKB's controlled vocabulary | [Keywords](https://www.uniprot.org/help/keywords) |
+| `keyword` | Keyword names (e.g. Kinase), in the same order as `keywordid` | [Keywords](https://www.uniprot.org/help/keywords) |
+| `keyword_categories` | Keyword categories (e.g. Molecular function), in the same order as `keywordid` | [Keywords](https://www.uniprot.org/help/keywords) |
+| `date_created` | Date of integration of the entry into UniProtKB (DATE) | [Entry history](https://www.uniprot.org/help/entry_history) |
+| `date_modified` | Date of the last annotation modification ('Last modified'; DATE) | [Entry history](https://www.uniprot.org/help/entry_history) |
+| `date_sequence_modified` | Date of the last sequence update (DATE) | [Entry history](https://www.uniprot.org/help/entry_history) |
+| `feature_count` | Number of sequence annotations (features): the entry's rows in `features` | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `xref_count` | Number of cross-references: the entry's rows in `xrefs` | [Cross-references section](https://www.uniprot.org/help/cross_references_section) |
+| `comment_count` | Number of general annotations (comments): the entry's rows in `comments` | [General annotation (Comments)](https://www.uniprot.org/help/general_annotation) |
+| `reference_count` | Number of publications cited: the entry's rows in `publications` | [Publications section](https://www.uniprot.org/help/publications_section) |
+| `lit_pubmed_id` | PubMed IDs of the publications cited, as strings | [Publications section](https://www.uniprot.org/help/publications_section) |
 
-**entries.** Shortcuts: `accession`, `id`, `reviewed`, `organism_id`, `organism_scientific_name`, `gene_primary` (one element per gene, NULL for a gene with only ORF or locus names), `protein_name_primary` (falls back to the submitted name for TrEMBL entries), `length`, `gene_synonym`, `alt_protein_names`, `ec` (every EC number of the entry, its domains and its chains, as in REST's `ec`), `division` (UniProt's FTP taxonomic division: `archaea`, `bacteria`, `fungi`, `human`, `invertebrates`, `mammals`, `plants`, `rodents`, `vertebrates`, `viruses`, `unclassified`), `go_id`, `go_terms` (`{id, aspect (P/F/C), term, evidence_type}`), `xref_dbs`, `proteome_id`, `keywordid`, `keyword`, `keyword_categories`, `date_created`, `date_modified`, `date_sequence_modified` (DATEs), `feature_count`, `xref_count`, `comment_count`, `reference_count`, `lit_pubmed_id` (distinct strings, numeric ids in numeric order first). **Source:** `sequence` (`value`, `length`, `molWeight`, `crc64`, `md5`), `entryType`, `primaryAccession`, `secondaryAccessions`, `uniProtkbId`, `entryAudit` (dates and versions as strings), `annotationScore`, `organism`, `organismHosts`, `proteinExistence`, `proteinDescription`, `genes`, `geneLocations`, `keywords`, `extraAttributes`.
+| Source column | Description | UniProt help |
+| --- | --- | --- |
+| `primaryAccession` | Primary (citable) accession number (the same as `accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `secondaryAccessions` | Secondary accession numbers: those of entries merged into this one, or of an entry split into this and others | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `uniProtkbId` | Entry name (the same as `id`) | [Entry name](https://www.uniprot.org/help/entry_name) |
+| `entryType` | Entry status: 'UniProtKB reviewed (Swiss-Prot)' or 'UniProtKB unreviewed (TrEMBL)' | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `entryAudit` | Entry history: dates of integration, last sequence update and last annotation modification, and the entry and sequence versions | [Entry history](https://www.uniprot.org/help/entry_history) |
+| `annotationScore` | Annotation score, 1 to 5: a heuristic measure of the entry's annotation content, not of its accuracy | [Annotation score](https://www.uniprot.org/help/annotation_score) |
+| `organism` | Source organism: scientificName, commonName, synonyms, taxonId, and its taxonomic lineage, most general first | [Organism](https://www.uniprot.org/help/organism-name), [Taxonomic lineage](https://www.uniprot.org/help/taxonomic_lineage) |
+| `organismHosts` | Viral entries only: the host organisms the virus can infect | [Virus host](https://www.uniprot.org/help/virus_host) |
+| `proteinExistence` | Type of evidence that supports the protein's existence (e.g. '1: Evidence at protein level'); says nothing of the sequence's accuracy | [Protein existence](https://www.uniprot.org/help/protein_existence) |
+| `proteinDescription` | All names of the protein: recommendedName, alternativeNames, submissionNames, and those of its domains (includes) and chains (contains) | [Protein names](https://www.uniprot.org/help/protein_names) |
+| `genes` | Names of the genes coding for the protein: geneName, synonyms, orderedLocusNames, orfNames | [Gene names](https://www.uniprot.org/help/gene_name) |
+| `geneLocations` | Where the gene is encoded, when not in the main chromosome(s): hydrogenosome, mitochondrion, nucleomorph, a plastid or a plasmid | [Encoded in](https://www.uniprot.org/help/encoded_in) |
+| `keywords` | Keywords: id, category, name, evidences | [Keywords](https://www.uniprot.org/help/keywords) |
+| `sequence` | The canonical sequence: value (the amino acids), length, molWeight, and its crc64 and md5 checksums | [Sequences](https://www.uniprot.org/help/sequences), [Checksum](https://www.uniprot.org/help/checksum) |
+| `extraAttributes` | countByCommentType, countByFeatureType, and uniParcId: the UniParc identifier (UPI) of the sequence | [UniParc identifier](https://www.uniprot.org/help/uniparc_id) |
 
-**features.** Shortcuts: `accession`, `reviewed`, `organism_id`, `organism_scientific_name`, `length`, `feature_index`, `start_pos`, `end_pos`, `ligand_id`, `evidence_codes`. **Source:** `type`, `location` (`start` and `end` as `{value, modifier}`), `description`, `featureId`, `evidences`, `featureCrossReferences`, `ligand`, `ligandPart`, `alternativeSequence`.
+</details>
 
-**xrefs.** Shortcuts: `accession`, `reviewed`, `organism_id`, `xref_index`. **Source:** `database`, `id`, `properties` (`[{key, value}]`), `isoformId`, `evidences`.
+<details>
+<summary><b>features</b></summary>
 
-**comments.** Shortcuts: `accession`, `reviewed`, `organism_id`, `comment_index`, `text_value` (the joined `texts[*].value`; NULL for types whose text is in `note`). **Source:** every key of every comment type: `commentType`, `texts`, `note` (stored as JSON, since its shape differs between types), `reaction`, `cofactors`, `interactions`, `subcellularLocations`, `isoforms`, `disease`, ...
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | The entry's primary accession (`entries.accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `reviewed` | True if the entry is reviewed (Swiss-Prot), false if unreviewed (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the entry's source organism | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
+| `organism_scientific_name` | Scientific name of the entry's source organism | [Organism](https://www.uniprot.org/help/organism-name) |
+| `length` | Length of the entry's canonical sequence | [Sequence length](https://www.uniprot.org/help/sequence_length) |
+| `feature_index` | Position in the entry's `features` array (0-based): `ORDER BY feature_index` gives UniProt's order |  |
+| `start_pos` | Start position in the sequence (1-based, inclusive) | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `end_pos` | End position in the sequence (1-based, inclusive) | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `ligand_id` | Identifier (e.g. ChEBI) of the chemical entity a binding site binds; NULL for other features | [Binding site](https://www.uniprot.org/help/binding) |
+| `evidence_codes` | Evidence codes (ECO IDs, e.g. ECO:0000269) of the feature's evidences | [Evidence](https://www.uniprot.org/help/evidences) |
 
-**publications.** Shortcuts: `accession`, `reviewed`, `organism_id`, `reference_index`. **Source:** `referenceNumber`, `citation` (`citationType`, `id`, `title`, `authors`, `publicationDate`, `journal`, `citationCrossReferences`, ...), `referencePositions`, `referenceComments`, `evidences`.
+| Source column | Description | UniProt help |
+| --- | --- | --- |
+| `type` | Feature type: a region or site of interest in the sequence (e.g. 'Domain', 'Binding site', 'Natural variant') | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `location` | `start` and `end` as `{value, modifier}`, and the isoform when not the canonical sequence | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `description` | Free-text description | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `featureId` | Feature identifier, for some types (e.g. PRO_ for chains, VAR_ for natural variants, VSP_ for alternative sequences) | [Sequence annotation (Features)](https://www.uniprot.org/help/sequence_annotation) |
+| `evidences` | Evidences: evidenceCode, source, id | [Evidence](https://www.uniprot.org/help/evidences) |
+| `featureCrossReferences` | Cross-references of the feature (e.g. dbSNP for a natural variant) | [Natural variant](https://www.uniprot.org/help/variant) |
+| `ligand` | Binding sites: the chemical entity bound (name, id, label, note) | [Binding site](https://www.uniprot.org/help/binding) |
+| `ligandPart` | Binding sites: the part of the ligand that binds (name, id, label, note) | [Binding site](https://www.uniprot.org/help/binding) |
+| `alternativeSequence` | Natural variants, alternative sequences and mutagenesis: originalSequence and alternativeSequences | [Natural variant](https://www.uniprot.org/help/variant), [Alternative sequence](https://www.uniprot.org/help/var_seq), [Mutagenesis data](https://www.uniprot.org/help/mutagen) |
 
-**accession_map** (shortcuts only): `accession` (the lookup key; a secondary accession can map to more than one primary), `primary_accession` (an `entries.accession`), `is_primary`, `reviewed`, `organism_id` (both from the primary entry).
+</details>
+
+<details>
+<summary><b>xrefs</b></summary>
+
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | The entry's primary accession (`entries.accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `reviewed` | True if the entry is reviewed (Swiss-Prot), false if unreviewed (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the entry's source organism | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
+| `xref_index` | Position in the entry's `uniProtKBCrossReferences` array (0-based) |  |
+
+| Source column | Description | UniProt help |
+| --- | --- | --- |
+| `database` | The database cross-referenced (e.g. 'PDB', 'Ensembl', 'InterPro') | [Cross-references section](https://www.uniprot.org/help/cross_references_section) |
+| `id` | The identifier in that database (e.g. '1ABC') | [Cross-references section](https://www.uniprot.org/help/cross_references_section) |
+| `properties` | Database-specific properties, `[{key, value}]` | [Cross-references section](https://www.uniprot.org/help/cross_references_section) |
+| `isoformId` | The isoform the cross-reference is specific to, where known | [Cross-references for isoform sequences](https://www.uniprot.org/help/isoform_crossreferences) |
+| `evidences` | Evidences: evidenceCode, source, id | [Evidence](https://www.uniprot.org/help/evidences) |
+
+</details>
+
+<details>
+<summary><b>comments</b></summary>
+
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | The entry's primary accession (`entries.accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `reviewed` | True if the entry is reviewed (Swiss-Prot), false if unreviewed (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the entry's source organism | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
+| `comment_index` | Position in the entry's `comments` array (0-based) |  |
+| `text_value` | The `texts` values, joined; NULL for types whose text is in `note` | [General annotation (Comments)](https://www.uniprot.org/help/general_annotation) |
+
+Source columns: every key of every comment type, NULL where a type lacks it.
+
+| Source column | Description | UniProt help |
+| --- | --- | --- |
+| `commentType` | Type of general annotation (e.g. 'FUNCTION', 'DISEASE', 'SUBCELLULAR LOCATION') | [General annotation (Comments)](https://www.uniprot.org/help/general_annotation) |
+| `texts` | Free-text paragraphs, `{value, evidences}` | [General annotation (Comments)](https://www.uniprot.org/help/general_annotation) |
+| `note` | Notes, stored as JSON: their shape differs between types | [General annotation (Comments)](https://www.uniprot.org/help/general_annotation) |
+| `molecule` | The isoform or chain the annotation applies to | [What is the canonical sequence? Are all isoforms described in one entry?](https://www.uniprot.org/help/canonical_and_isoforms) |
+| `evidences` | Evidences: evidenceCode, source, id | [Evidence](https://www.uniprot.org/help/evidences) |
+| `reaction` | The chemical reaction an enzyme catalyses: name, reactionCrossReferences (e.g. Rhea), ecNumber | [Catalytic activity](https://www.uniprot.org/help/catalytic_activity) |
+| `physiologicalReactions` | The direction(s) in which the reaction occurs physiologically | [Catalytic activity](https://www.uniprot.org/help/catalytic_activity) |
+| `cofactors` | Cofactors: non-protein substances the protein needs to be catalytically active | [Cofactor](https://www.uniprot.org/help/cofactor) |
+| `interactions` | Binary protein-protein interactions, from IntAct | [Binary interactions](https://www.uniprot.org/help/binary_interactions) |
+| `subcellularLocations` | Location and topology of the mature protein in the cell | [Subcellular location](https://www.uniprot.org/help/subcellular_location) |
+| `events` | The biological events that generate the isoforms (e.g. 'Alternative splicing') | [Alternative products](https://www.uniprot.org/help/alternative_products) |
+| `isoforms` | The isoforms: name, isoformIds, isoformSequenceStatus, sequenceIds | [Alternative products](https://www.uniprot.org/help/alternative_products) |
+| `disease` | A disease associated with genetic variations in the protein: diseaseId, acronym, description, diseaseCrossReference (e.g. MIM) | [Involvement in disease](https://www.uniprot.org/help/involvement_in_disease) |
+| `kineticParameters` | Kinetic parameters | [Biophysicochemical properties](https://www.uniprot.org/help/biophysicochemical_properties) |
+| `phDependence` | pH dependence | [Biophysicochemical properties](https://www.uniprot.org/help/biophysicochemical_properties) |
+| `temperatureDependence` | Temperature dependence | [Biophysicochemical properties](https://www.uniprot.org/help/biophysicochemical_properties) |
+| `redoxPotential` | Redox potential | [Biophysicochemical properties](https://www.uniprot.org/help/biophysicochemical_properties) |
+| `absorption` | Maximal absorption | [Biophysicochemical properties](https://www.uniprot.org/help/biophysicochemical_properties) |
+| `method` | Mass spectrometry: the method | [Mass spectrometry](https://www.uniprot.org/help/mass_spectrometry) |
+| `molWeight` | Mass spectrometry: the measured molecular weight | [Mass spectrometry](https://www.uniprot.org/help/mass_spectrometry) |
+| `molWeightError` | Mass spectrometry: the error of the measured weight | [Mass spectrometry](https://www.uniprot.org/help/mass_spectrometry) |
+| `locationType` | RNA editing: the type of the edited location | [RNA editing](https://www.uniprot.org/help/rna_editing) |
+| `positions` | RNA editing: the edited positions | [RNA editing](https://www.uniprot.org/help/rna_editing) |
+| `sequenceCautionType` | Sequence caution: the kind of difference from another sequence of the same gene (e.g. 'Erroneous initiation') | [Sequence caution](https://www.uniprot.org/help/sequence_caution) |
+| `sequence` | Sequence caution: the other sequence's identifier (e.g. AAA83766.1) | [Sequence caution](https://www.uniprot.org/help/sequence_caution) |
+| `resourceName` | Web resources: the name of a web resource relevant to the protein | [Web resources](https://www.uniprot.org/help/web_resource) |
+| `resourceUrl` | Web resources: its URL | [Web resources](https://www.uniprot.org/help/web_resource) |
+| `ftp` | Web resources: whether it is an FTP site | [Web resources](https://www.uniprot.org/help/web_resource) |
+
+</details>
+
+<details>
+<summary><b>publications</b></summary>
+
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | The entry's primary accession (`entries.accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `reviewed` | True if the entry is reviewed (Swiss-Prot), false if unreviewed (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the entry's source organism | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
+| `reference_index` | Position in the entry's `references` array (0-based) |  |
+
+| Source column | Description | UniProt help |
+| --- | --- | --- |
+| `referenceNumber` | Number of the reference in the entry's list | [Publications section](https://www.uniprot.org/help/publications_section) |
+| `citation` | The publication: citationType, id, title, authors, publicationDate, journal, citationCrossReferences (e.g. PubMed, DOI), ... | [Publications section](https://www.uniprot.org/help/publications_section) |
+| `referencePositions` | What the publication was cited for (e.g. 'NUCLEOTIDE SEQUENCE [MRNA]') | [On what basis are literature references inserted in UniProtKB/Swiss-Prot entries?](https://www.uniprot.org/help/literature_references) |
+| `referenceComments` | The material studied: strain, tissue, plasmid, ... | [On what basis are literature references inserted in UniProtKB/Swiss-Prot entries?](https://www.uniprot.org/help/literature_references) |
+| `evidences` | Evidences: evidenceCode, source, id | [Evidence](https://www.uniprot.org/help/evidences) |
+
+</details>
+
+<details>
+<summary><b>accession_map</b> (shortcut columns only)</summary>
+
+| Shortcut column | Description | UniProt help |
+| --- | --- | --- |
+| `accession` | Any primary or secondary accession number: the lookup key. A secondary accession maps to more than one primary when an entry was split | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `primary_accession` | The primary (citable) accession number it resolves to (`entries.accession`) | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `is_primary` | True when `accession` is the primary accession number | [Accession](https://www.uniprot.org/help/accession_numbers) |
+| `reviewed` | True if the entry is reviewed (Swiss-Prot), false if unreviewed (TrEMBL) | [Entry status](https://www.uniprot.org/help/entry_status) |
+| `organism_id` | NCBI taxonomic identifier (taxid) of the entry's source organism | [Taxonomic identifier](https://www.uniprot.org/help/taxonomic_identifier) |
 
 </details>
 
