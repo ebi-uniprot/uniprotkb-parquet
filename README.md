@@ -42,14 +42,14 @@ The tables hold the complete source data. An entries row's source columns are th
 
 ## Tables
 
-| Table | Grain | Rows (2026_03) | Parquet (2026_03) |
+| Table | Grain | Rows (2026_04) | Parquet (2026_04) |
 | --- | --- | --- | --- |
-| `entries` | One row per protein | 150.0M | 47.5 GB |
-| `features` | One row per positional annotation | 637.9M | 7.0 GB |
-| `xrefs` | One row per cross-reference | 2.52B | 19.7 GB |
-| `comments` | One row per comment | 309.5M | 6.5 GB |
-| `publications` | One row per citation | 170.9M | 1.6 GB |
-| `accession_map` | One row per primary or secondary accession | 151.2M (1.18M secondaries) | 0.7 GB |
+| `entries` | One row per protein | 154.2M | 52.1 GB |
+| `features` | One row per positional annotation | 642.6M | 7.6 GB |
+| `xrefs` | One row per cross-reference | 2.57B | 21.5 GB |
+| `comments` | One row per comment | 314.2M | 7.0 GB |
+| `publications` | One row per citation | 175.9M | 1.8 GB |
+| `accession_map` | One row per primary or secondary accession | 155.4M (1.18M secondaries) | 0.8 GB |
 
 ```
 lake/
@@ -90,7 +90,7 @@ Shortcut columns first, then the **source** columns (the JSON element's top-leve
 ```python
 from uniprot_parquet import connect
 
-con = connect("/data/uniprot/2026_03/lake")                          # local
+con = connect("/data/uniprot/2026_04/lake")                          # local
 con = connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")   # remote (auto-installs httpfs; https:// and s3:// work too)
 
 con.sql("SELECT accession, gene_primary, protein_name_primary FROM entries WHERE organism_id = 9606 LIMIT 5").show()
@@ -108,7 +108,7 @@ con.sql("SELECT * FROM organism_features(9606, 'Domain')").show()
 import duckdb
 
 con = duckdb.connect()
-base = '/path/to/2026_03/lake'
+base = '/path/to/2026_04/lake'
 with open('setup_views.sql') as f:
     con.sql(f.read().replace('${BASE}', base))
 ```
@@ -187,7 +187,7 @@ Pass step 1's values to step 2 as literals: DuckDB (1.5) does not prune on value
 
 ```python
 from uniprot_parquet import connect
-con = connect('/path/to/2026_03/lake')
+con = connect('/path/to/2026_04/lake')
 
 # All human kinases
 con.sql("""
