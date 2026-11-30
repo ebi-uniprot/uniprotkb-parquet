@@ -2,45 +2,31 @@
 
 [![CI](https://github.com/ebi-uniprot/uniprot-parquet/actions/workflows/ci.yml/badge.svg)](https://github.com/ebi-uniprot/uniprot-parquet/actions/workflows/ci.yml)
 
-UniProtKB as sorted, denormalized Parquet tables that any language with a Parquet reader can query. The tables hold the complete source data: every entry can be rebuilt exactly, array order included. Releases are on Hugging Face as [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet) (beta).
+UniProtKB as Parquet tables, which DuckDB, Polars, pandas, Spark, R and any other Parquet reader can query. The tables hold all of UniProt's data: every entry can be rebuilt exactly. Releases are on Hugging Face as [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet) (beta).
 
-Six tables (`entries`, `features`, `xrefs`, `comments`, `publications`, `accession_map`) are Hive-partitioned by `review_status=swissprot|trembl`. This repository holds a single-file DuckDB client (`uniprot_parquet.py`) and a plain-SQL equivalent (`setup_views.sql`), which add views and helper macros over them, and this guide. Each release also publishes the copy of the client it was built with.
+This repository holds this guide, a single-file DuckDB client (`uniprot_parquet.py`) and its plain-SQL equivalent (`setup_views.sql`). Both add views and helper macros over the tables.
 
----
+## Quick start
 
-## Columns: UniProt's JSON, and shortcuts
+```bash
+pip install -U duckdb
+curl -LO https://huggingface.co/datasets/uniprot/uniprotkb-parquet/resolve/2026_04/2026_04/uniprot_parquet.py
+```
 
-Every table holds UniProt's JSON as shipped, one column per key, next to a few typed shortcut columns. **A camelCase column is a key of UniProt's JSON; a snake_case column is a shortcut.** A shortcut that shares its name with a UniProt REST API return field (listed at `rest.uniprot.org/configure/uniprotkb/result-fields`) holds that field's value: `accession`, `id`, `reviewed`, `organism_id`, `gene_primary`, `gene_synonym`, `length`, `ec`, `go_id`, `keyword`, `keywordid`, `date_created`, `date_modified`, `date_sequence_modified`, `lit_pubmed_id` (as typed values: `reviewed` is a boolean, lists are arrays, dates are DATEs). Two names are the exception: REST's `feature_count` and `comment_count` give a count per type ("Chain (1); Domain (2)"), where the lake's give the number of rows. Every other shortcut has a name REST does not use (`organism_scientific_name`, `protein_name_primary`, `proteome_id`, `division`, `go_terms`, `*_index`, `start_pos`, ...), because REST's nearest field holds something else: `organism_name` is "Homo sapiens (Human)", and `protein_name` lists every name.
+```python
+from uniprot_parquet import connect
 
-- **Source columns:** one per top-level key of the table's JSON element (entry, feature, cross-reference, comment or reference), named exactly as the key, typed as inferred from the release's input. A row's source columns are the JSON object. Not versioned by `schema_version`; changes are reported per release.
-- **Shortcut columns:** keys (`accession`, `reviewed`, `organism_id`, `*_index`), UniProt's default result columns and values derived from several fields (`ec`, `go_terms`, `division`, ...). Fixed names and types, the same in every release and subset; versioned by `schema_version`. Never needed to rebuild the JSON.
+con = connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")   # queries over the network, no download
+con.sql("SELECT accession, gene_primary, protein_name_primary FROM entries WHERE organism_id = 9606 LIMIT 5").show()
+```
 
-A field is read where UniProt puts it: a ligand's ChEBI id is `features.ligand.id`, a citation's title `publications.citation.title`, the amino acids `entries.sequence.value`. DuckDB reads only the struct field a query names.
-
-When UniProt changes its JSON:
-
-- **A key is added, removed or retyped:** its source column (or struct field) is added, removed or retyped. The build succeeds; the transform log, the validation report and the release's schema diff list the change.
-- **A key's type, or a nested field's, differs between entries:** the whole source column is stored as JSON (Parquet's JSON type; in DuckDB `->` and `->>` work without a cast).
-- **An optional shortcut source is absent** (a subset without ligands): the shortcut is a typed NULL.
-- **A change a shortcut cannot follow** (a field it requires disappears, or changes type or shape) stops the build, so no release has a shortcut with a changed meaning.
-
-**Subsets.** On a subset (the demo, a test fixture, a custom slice) a key no entry has is not a column, so a query naming it (`geneLocations`, say) raises a binder error instead of returning NULL. Shortcuts are the same everywhere, and every child table always has the keys every element carries (`features.type` and `location`, `xrefs.database` and `id`, `comments.commentType`, `publications.referenceNumber` and `citation`). `DESCRIBE <table>` or the release's `SCHEMA.md` shows what a lake holds.
-
-## Layout, sort order and partitioning
-
-- **Tables.** `entries`, four child tables (one row per element of the entry's `features`, `uniProtKBCrossReferences`, `comments` or `references` array) and `accession_map`. Child tables carry the entry's `accession`, `reviewed` and `organism_id`, so most queries need no join.
-- **Comments have one column per key:** the union of every comment type's keys (`commentType`, `texts`, `note`, `reaction`, `isoforms`, ...), NULL where a comment has none. `text_value` joins the `texts` of the types that have them.
-- **Sort order.** `entries` is sorted by `(reviewed DESC, organism_id ASC, accession ASC)`; child tables add their `*_index`, so rows keep UniProt's order within an entry and a rebuild of the same input writes identical tables. Row-group min/max statistics on these columns let any engine skip row groups; organism filters (`organism_id = 9606`) prune well.
-- **Partitioning.** Each table is Hive-partitioned by `review_status=swissprot|trembl`, so a Swiss-Prot-only read never opens a TrEMBL file; `reviewed` is also stored in every file. There is no organism partition: organisms are heavily skewed, and the sort already gives locality.
-- **Accession lookups.** `accession` alone is not prunable (every row group's range spans the alphabet), so `accession_map`, sorted by `accession` within each partition, maps primary and secondary accessions to the primary and carries `reviewed` and `organism_id` for a pruned second read.
-
-## Lossless
-
-The tables hold the complete source data. An entries row's source columns are the entry; each child row's source columns are an element of the entry's array, placed by `feature_index`, `xref_index`, `comment_index` or `reference_index`. Shortcut columns are never needed to rebuild the JSON. Every release is checked by rebuilding 1,000 Swiss-Prot and 1,000 TrEMBL entries from the tables and comparing them with the source, array order included; object key order, a `null` key against an absent one, an empty array against an absent one, and `5` against `5.0` count as equal.
+The first `connect()` over the network takes 15–30 seconds. `@2026_04` pins the release's git tag. To work offline, see [Download](#download).
 
 ---
 
 ## Tables
+
+Six tables, each split into a Swiss-Prot and a TrEMBL directory (`review_status=swissprot|trembl`, Hive partitioning):
 
 | Table | Grain | Rows (2026_04) | Parquet (2026_04) |
 | --- | --- | --- | --- |
@@ -60,24 +46,56 @@ lake/
   manifest.json  datapackage.json  LICENSE  SHA256SUMS.txt  RELEASE.metalink
 ```
 
+- **`features`, `xrefs`, `comments` and `publications`** have one row per element of the entry's `features`, `uniProtKBCrossReferences`, `comments` or `references` array. Each row carries the entry's `accession`, `reviewed` and `organism_id`, so most queries need no join.
+- **`comments`** has a column for every key of every comment type (`commentType`, `texts`, `note`, `reaction`, `isoforms`, ...), NULL where a type lacks it. `text_value` joins a comment's `texts`.
+- **`accession_map`** maps every primary and secondary accession to its entry's primary accession (see [Looking up by accession](#looking-up-by-accession)).
+
+### Sort order and partitioning
+
+- `entries` is sorted by `reviewed` (Swiss-Prot first), then `organism_id`, then `accession`. The other tables add their `*_index`, so an entry's rows keep UniProt's order.
+- Parquet records each row group's minimum and maximum of these columns, so a filter on `organism_id` lets any engine skip most of the data. A filter on `accession` alone skips little: every row group's accessions span the alphabet.
+- A Swiss-Prot-only read never opens a TrEMBL file. `reviewed` is also stored in every file.
+- There is no organism partition: organisms differ hugely in size, and the sort already keeps each one together.
+
 <details>
 <summary>Column reference</summary>
 
-Shortcut columns first, then the **source** columns (the JSON element's top-level keys; one appears only if some element of the input has that key). The release's `SCHEMA.md` has every column with its type, source path and description.
+Shortcut columns first, then the **source** columns. A source column appears only if some element of the input has that key. The release's `SCHEMA.md` lists every column with its type, source path and description.
 
-**entries.** Shortcuts: `accession`, `id`, `reviewed`, `organism_id`, `organism_scientific_name`, `gene_primary` (one element per gene, NULL for a gene with only ORF or locus names), `protein_name_primary` (falls back to the submitted name for TrEMBL entries), `length`, `gene_synonym`, `alt_protein_names`, `ec` (every EC number of the entry's naming blocks and of its domains' and chains' — `includes` and `contains` — as REST's `ec`), `division` (UniProt FTP taxonomic division: `archaea`, `bacteria`, `fungi`, `human`, `invertebrates`, `mammals`, `plants`, `rodents`, `vertebrates`, `viruses`, `unclassified`), `go_id`, `go_terms` (`{id, aspect (P/F/C), term, evidence_type}`), `xref_dbs`, `proteome_id`, `keywordid`, `keyword`, `keyword_categories`, `date_created`, `date_modified`, `date_sequence_modified` (DATEs), `feature_count`, `xref_count`, `comment_count`, `reference_count`, `lit_pubmed_id` (distinct, as strings: numeric ids in numeric order, then any non-numeric id). **Source:** `sequence` (`value`, `length`, `molWeight`, `crc64`, `md5`; stored after `length`), `entryType`, `primaryAccession`, `secondaryAccessions`, `uniProtkbId`, `entryAudit` (dates and versions as strings), `annotationScore`, `organism`, `organismHosts`, `proteinExistence`, `proteinDescription`, `genes`, `geneLocations`, `keywords`, `extraAttributes`.
+**entries.** Shortcuts: `accession`, `id`, `reviewed`, `organism_id`, `organism_scientific_name`, `gene_primary` (one element per gene, NULL for a gene with only ORF or locus names), `protein_name_primary` (falls back to the submitted name for TrEMBL entries), `length`, `gene_synonym`, `alt_protein_names`, `ec` (every EC number of the entry, its domains and its chains, as in REST's `ec`), `division` (UniProt's FTP taxonomic division: `archaea`, `bacteria`, `fungi`, `human`, `invertebrates`, `mammals`, `plants`, `rodents`, `vertebrates`, `viruses`, `unclassified`), `go_id`, `go_terms` (`{id, aspect (P/F/C), term, evidence_type}`), `xref_dbs`, `proteome_id`, `keywordid`, `keyword`, `keyword_categories`, `date_created`, `date_modified`, `date_sequence_modified` (DATEs), `feature_count`, `xref_count`, `comment_count`, `reference_count`, `lit_pubmed_id` (distinct strings, numeric ids in numeric order first). **Source:** `sequence` (`value`, `length`, `molWeight`, `crc64`, `md5`), `entryType`, `primaryAccession`, `secondaryAccessions`, `uniProtkbId`, `entryAudit` (dates and versions as strings), `annotationScore`, `organism`, `organismHosts`, `proteinExistence`, `proteinDescription`, `genes`, `geneLocations`, `keywords`, `extraAttributes`.
 
-**features.** Shortcuts: `accession`, `reviewed`, `organism_id`, `organism_scientific_name`, `length`, `feature_index`, `start_pos`, `end_pos`, `ligand_id`, `evidence_codes`. **Source:** `type`, `location` (`start` / `end` as `{value, modifier}`), `description`, `featureId`, `evidences`, `featureCrossReferences`, `ligand`, `ligandPart`, `alternativeSequence`.
+**features.** Shortcuts: `accession`, `reviewed`, `organism_id`, `organism_scientific_name`, `length`, `feature_index`, `start_pos`, `end_pos`, `ligand_id`, `evidence_codes`. **Source:** `type`, `location` (`start` and `end` as `{value, modifier}`), `description`, `featureId`, `evidences`, `featureCrossReferences`, `ligand`, `ligandPart`, `alternativeSequence`.
 
 **xrefs.** Shortcuts: `accession`, `reviewed`, `organism_id`, `xref_index`. **Source:** `database`, `id`, `properties` (`[{key, value}]`), `isoformId`, `evidences`.
 
-**comments.** Shortcuts: `accession`, `reviewed`, `organism_id`, `comment_index`, `text_value` (the joined `texts[*].value`; NULL for types whose prose lives in `note`). **Source:** every key of every comment type: `commentType`, `texts`, `note` (JSON: its shape differs between types), `reaction`, `cofactors`, `interactions`, `subcellularLocations`, `isoforms`, `disease`, ...
+**comments.** Shortcuts: `accession`, `reviewed`, `organism_id`, `comment_index`, `text_value` (the joined `texts[*].value`; NULL for types whose text is in `note`). **Source:** every key of every comment type: `commentType`, `texts`, `note` (stored as JSON, since its shape differs between types), `reaction`, `cofactors`, `interactions`, `subcellularLocations`, `isoforms`, `disease`, ...
 
 **publications.** Shortcuts: `accession`, `reviewed`, `organism_id`, `reference_index`. **Source:** `referenceNumber`, `citation` (`citationType`, `id`, `title`, `authors`, `publicationDate`, `journal`, `citationCrossReferences`, ...), `referencePositions`, `referenceComments`, `evidences`.
 
-**accession_map** (shortcuts only): `accession` (lookup key; a secondary accession can map to more than one primary), `primary_accession` (→ `entries.accession`), `is_primary`, `reviewed`, `organism_id` (copied from the primary entry).
+**accession_map** (shortcuts only): `accession` (the lookup key; a secondary accession can map to more than one primary), `primary_accession` (an `entries.accession`), `is_primary`, `reviewed`, `organism_id` (both from the primary entry).
 
 </details>
+
+## Columns: UniProt's JSON, and shortcuts
+
+Every table holds UniProt's JSON, one column per key, plus a few typed shortcut columns. **camelCase columns are UniProt's JSON keys; snake_case columns are shortcuts.**
+
+- **Source columns** are the top-level keys of the table's JSON element (an entry, feature, cross-reference, comment or reference), named and nested as in UniProt's JSON. Read a field where UniProt puts it: a ligand's ChEBI id is `features.ligand.id`, a citation's title `publications.citation.title`, the sequence `entries.sequence.value`. DuckDB reads only the struct fields a query names.
+- **Shortcut columns** are keys (`accession`, `reviewed`, `organism_id`, `*_index`), UniProt's default result columns, and values derived from several fields (`ec`, `go_terms`, `division`, ...). Their names and types are the same in every release, and `schema_version` versions them.
+
+A shortcut that shares its name with a UniProt REST API return field (listed at `rest.uniprot.org/configure/uniprotkb/result-fields`) holds that field's value: `accession`, `id`, `reviewed`, `organism_id`, `gene_primary`, `gene_synonym`, `length`, `ec`, `go_id`, `keyword`, `keywordid`, `date_created`, `date_modified`, `date_sequence_modified`, `lit_pubmed_id` (as typed values: `reviewed` is a boolean, lists are arrays, dates are DATEs). Two names are the exception: REST's `feature_count` and `comment_count` give a count per type ("Chain (1); Domain (2)"), where the lake's give the number of rows. Other shortcuts have names REST does not use, because REST's nearest field holds something else: REST's `organism_name` is "Homo sapiens (Human)", and its `protein_name` lists every name.
+
+**When UniProt changes its JSON**, the columns follow:
+
+- A key added, removed or retyped: so is its column. The release's validation report lists the change.
+- A key whose type differs between entries: its column is stored as JSON. In DuckDB, `->` and `->>` read it without a cast.
+- A change a shortcut cannot follow (a field it needs disappears or changes shape): the build stops, so a shortcut never silently changes meaning.
+
+**Subsets.** In a subset of UniProtKB (a test lake, a custom slice), a key that no entry has is not a column, so a query naming it (`geneLocations`, say) fails instead of returning NULL. Shortcuts are in every subset (NULL when their source is absent), as are the keys every element has: `features.type` and `location`, `xrefs.database` and `id`, `comments.commentType`, `publications.referenceNumber` and `citation`. `DESCRIBE <table>` or the release's `SCHEMA.md` shows what a lake holds.
+
+## Lossless
+
+An `entries` row's source columns are the entry's JSON. A child row's are one element of the entry's array, placed by its `*_index`. Every release is checked by rebuilding 1,000 Swiss-Prot and 1,000 TrEMBL entries from the tables and comparing them with the source, array order included. Key order, a `null` key versus a missing one, an empty array versus a missing one, and `5` versus `5.0` count as equal.
 
 ---
 
@@ -85,24 +103,28 @@ Shortcut columns first, then the **source** columns (the JSON element's top-leve
 
 ### Python client
 
-`uniprot_parquet.py` is a single-file client whose only dependency is DuckDB. It builds the views from `manifest.json`, adds seven macros, and loads httpfs for remote lakes. Each release publishes the copy it was built with beside `lake/` (`<release>/uniprot_parquet.py`, with `setup_views.sql`); use that one, since `main` follows the latest schema. `connect()` warns on a lake whose `schema_version` the copy was not written for (see [Schema versioning](#schema-versioning)):
+`uniprot_parquet.py` is one file, and its only dependency is DuckDB. `connect()` creates a view per table and seven helper macros, and loads DuckDB's httpfs extension for remote lakes.
+
+Each release publishes the client it was built with, next to `lake/`. Use that copy: `main` follows the latest schema, and `connect()` warns when a lake's `schema_version` is not the one the client was written for (see [Schema versioning](#schema-versioning)).
 
 ```python
 from uniprot_parquet import connect
 
-con = connect("/data/uniprot/2026_04/lake")                          # local
-con = connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")   # remote (auto-installs httpfs; https:// and s3:// work too)
+con = connect("/data/uniprot/2026_04/lake")                                     # local
+con = connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")   # remote; https:// and s3:// work too
 
 con.sql("SELECT accession, gene_primary, protein_name_primary FROM entries WHERE organism_id = 9606 LIMIT 5").show()
-con.sql("SELECT * FROM protein_card('P04637')").show()
 con.sql("SELECT * FROM organism_features(9606, 'Domain')").show()
+# One protein: look the accession up, then query with the keys the table is sorted on
+con.sql("SELECT primary_accession, reviewed, organism_id FROM accession_map WHERE accession = 'P04637'").show()
+con.sql("SELECT * FROM entries WHERE reviewed = true AND organism_id = 9606 AND accession = 'P04637'").show()
 ```
 
-`connect()` returns a standard `duckdb.DuckDBPyConnection` and takes optional `memory_limit` and `threads`. It works on a partial download: querying a table you did not download fails with a message naming the directory to fetch. `schema()`, `tables()`, `manifest()`, `datapackage()` and `files_for_organism_id()` describe a lake without scanning it.
+`connect()` returns a standard `duckdb.DuckDBPyConnection` and takes optional `memory_limit` and `threads`. It works on a partial download: a query on a table you did not download fails with a message naming the directory to fetch. `schema()`, `tables()`, `manifest()`, `datapackage()` and `files_for_organism_id()` describe a lake without scanning it.
 
-### setup_views.sql (plain SQL)
+### setup_views.sql
 
-`setup_views.sql` creates the same views and macros for any DuckDB client. Replace `${BASE}` with the lake path:
+The same views and macros in plain SQL, for any DuckDB client. Replace `${BASE}` with the lake's path:
 
 ```python
 import duckdb
@@ -113,12 +135,13 @@ with open('setup_views.sql') as f:
     con.sql(f.read().replace('${BASE}', base))
 ```
 
-Its views are globs, so it needs all six tables and a listable file system (local, `s3://` or `hf://`, not HTTP(S)). For a partial or HTTP(S) lake, use `connect()`.
+It needs all six tables, on a file system DuckDB can list: local, `s3://` or `hf://`, but not `https://`. For a partial download or an `https://` lake, use `connect()`.
 
 ### Helper macros
 
 ```sql
--- Annotation card for a single protein
+-- Annotation card for one protein (filters on accession alone, so it reads every
+-- row group of entries: on a remote lake, use the two-step lookup below)
 SELECT * FROM protein_card('P04637');
 -- All transmembrane features for human
 SELECT * FROM organism_features(9606, 'Transmembrane');
@@ -126,20 +149,35 @@ SELECT * FROM organism_features(9606, 'Transmembrane');
 SELECT * FROM organism_xrefs(9606, ['PDB', 'AlphaFoldDB']);
 -- Function comments for mouse
 SELECT * FROM organism_comments(10090, 'FUNCTION');
--- Join entries + features for an organism (filter first, join second)
+-- Entries joined with their features, for one organism
 SELECT * FROM entries_with_features(9606) WHERE type = 'Signal';
--- Join entries + xrefs for an organism + specific databases
+-- Entries joined with their cross-references to some databases, for one organism
 SELECT * FROM entries_with_xrefs(9606, ['PDB', 'Ensembl']);
--- Isoforms for a protein (from ALTERNATIVE PRODUCTS comments)
+-- Isoforms of a protein, from its ALTERNATIVE PRODUCTS comment
+-- (filters on accession alone, like protein_card)
 SELECT * FROM unnest_isoforms('P04637');
 ```
 
-### Direct access (no setup needed)
+### Looking up by accession
 
-The lake is plain Parquet in directories, so any engine that reads Parquet works:
+A filter on `accession` alone reads every row group of the table. That is fine locally on `entries`, slow on the larger tables, and remotely means one HTTP request per row group: about 2,000 for `entries`, which can hit Hugging Face's rate limit. Instead, look the accession up in `accession_map`, then query with the values it returns:
+
+```sql
+-- step 1: look up (also the way to follow a secondary accession)
+SELECT primary_accession, reviewed, organism_id FROM accession_map WHERE accession = 'P04637';
+-- step 2: skips all but the row groups of that organism
+SELECT * FROM entries  WHERE reviewed = true AND organism_id = 9606 AND accession = 'P04637';
+SELECT * FROM features WHERE reviewed = true AND organism_id = 9606 AND accession = 'P04637';
+```
+
+Write step 1's values into step 2 as literals: DuckDB 1.5 does not skip row groups on values from a subquery or a join.
+
+### Direct access (no client)
+
+The lake is plain Parquet in directories, so any Parquet reader works:
 
 ```python
-# Polars (directory scan; Hive partitioning auto-detected, review_status as String)
+# Polars (detects the Swiss-Prot/TrEMBL directories; review_status is a string)
 import polars as pl
 df = pl.scan_parquet("lake/entries/").filter(pl.col("organism_id") == 9606).collect()
 
@@ -147,18 +185,16 @@ df = pl.scan_parquet("lake/entries/").filter(pl.col("organism_id") == 9606).coll
 import pandas as pd
 df = pd.read_parquet("lake/entries/", filters=[("organism_id", "==", 9606)])
 
-# DuckDB (standalone): ** crosses the partition directories
+# DuckDB: ** reads both directories
 import duckdb
 duckdb.sql("SELECT * FROM read_parquet('lake/entries/**/*.parquet') WHERE organism_id = 9606")
-# Swiss-Prot only: one directory, no TrEMBL file is opened
+# Swiss-Prot only: no TrEMBL file is opened
 duckdb.sql("SELECT count(*) FROM read_parquet('lake/entries/review_status=swissprot/*.parquet')")
 
 # PySpark
 df = spark.read.parquet("lake/entries/")
 df.filter(df.organism_id == 9606).show()
 ```
-
-A flat glob (`lake/entries/*.parquet`) matches nothing; use `<table>/*/*.parquet` or `<table>/**/*.parquet`. Reading with `hive_partitioning = false` gives exactly the stored schema (no `review_status` column). A direct read with Hive partitioning has both `review_status` (string, `'swissprot'`/`'trembl'`, from the path) and `reviewed` (boolean, stored); the views of `uniprot_parquet.py` and `setup_views.sql` keep only `reviewed`, so query those with `WHERE reviewed` / `GROUP BY reviewed`.
 
 ```r
 # R (arrow)
@@ -167,21 +203,8 @@ ds <- open_dataset("lake/entries/")
 ds |> filter(organism_id == 9606) |> select(accession, protein_name_primary, length) |> collect()
 ```
 
-### Looking up by accession
-
-Resolve the accession in `accession_map`, then read the target table with the keys it is sorted on: two small row-group reads instead of a scan of the whole `accession` column.
-
-```sql
--- step 1: resolve (also the only way to follow a retired / secondary accession)
-SELECT primary_accession, reviewed, organism_id FROM accession_map WHERE accession = 'P04637';
--- step 2: pruned by (reviewed, organism_id) row-group statistics, then accession
-SELECT * FROM entries  WHERE reviewed = true AND organism_id = 9606 AND accession = 'P04637';
-SELECT * FROM features WHERE reviewed = true AND organism_id = 9606 AND accession = 'P04637';
-```
-
-Pass step 1's values to step 2 as literals: DuckDB (1.5) does not prune on values from a subquery or a join, as `EXPLAIN ANALYZE` shows. For that reason the single-accession macros (`protein_card`, `unnest_isoforms`) filter on `accession` alone.
-
-`WHERE accession = 'P04637'` alone also works, but scans the whole `accession` column: fine locally on `entries`, slow on the child tables, and one HTTP range request per row group remotely.
+- `lake/entries/*.parquet` matches nothing: the files are one directory down. Use `lake/entries/*/*.parquet` or `lake/entries/**/*.parquet`.
+- Most readers add a `review_status` column (`'swissprot'` or `'trembl'`) from the directory name, next to the stored boolean `reviewed`. With `hive_partitioning = false` you get only the stored columns. The client's views keep only `reviewed`.
 
 ### Example queries
 
@@ -216,7 +239,7 @@ con.sql("""
     ORDER BY comment_index
 """).show()
 
-# Publications by a specific author: citation fields are read where UniProt puts them
+# Publications by an author: citation fields are where UniProt puts them
 con.sql("""
     SELECT accession, citation.title, citation.publicationDate
     FROM publications
@@ -224,21 +247,17 @@ con.sql("""
 """).show()
 ```
 
-### JSONL
-
-`sorted.jsonl.zst`, published next to `lake/`, is the complete dataset as JSON lines, sorted like the tables (see [Lossless](#lossless)):
-
-```bash
-zstd -dc sorted.jsonl.zst | head -10 | jq '.primaryAccession, .organism.scientificName'
-```
-
 ---
 
 ## Download
 
-The beta is on Hugging Face as [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet); its schema may change between releases (see [Schema versioning](#schema-versioning)). Each release is a directory of the repo (`2026_04/`, laid out as [below](#what-a-release-contains)) and a git tag of the same name: pin the tag. `sorted.jsonl.zst` is not on the Hub (at ~100 GB it is over the per-file limit). The canonical download host is not settled yet.
+Each release is a directory of [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet) (`2026_04/`, laid out as [below](#what-a-release-contains)) and a git tag of the same name. Pin the tag: the schema may change between releases (see [Schema versioning](#schema-versioning)).
 
-Tiers: the **`entries` tier**, the recommended start (`entries/` + `accession_map/` + metadata files: accession, organism, gene, names, sequence, GO, keywords, PubMed ids, proteomes); **Swiss-Prot only** (`review_status=swissprot/` of every table); and the **full lake**.
+There are three tiers (sizes for 2026_04):
+
+- **entries** (53 GB), the place to start: `entries/`, `accession_map/` and the metadata files. It has accessions, organisms, genes, names, sequences, GO terms, keywords, PubMed ids and proteomes.
+- **Swiss-Prot only** (0.7 GB): every table's `review_status=swissprot/` directory.
+- **Full release** (91 GB).
 
 ```bash
 pip install -U huggingface_hub     # the hf CLI
@@ -248,72 +267,68 @@ META=(--include "$R/lake/*.json" --include "$R/lake/SHA256SUMS.txt" --include "$
 hf download uniprot/uniprotkb-parquet --repo-type dataset --revision $R --local-dir . \
     --include "$R/lake/entries/*" --include "$R/lake/accession_map/*" "${META[@]}"
 grep -E '  (entries|accession_map)/' $R/lake/SHA256SUMS.txt | (cd $R/lake && sha256sum -c --quiet)
-# Swiss-Prot only, all tables
+# Swiss-Prot only
 hf download uniprot/uniprotkb-parquet --repo-type dataset --revision $R --local-dir . \
     --include "$R/lake/*/review_status=swissprot/*" "${META[@]}"
 # full release: lake/, SCHEMA.md, the client, the validation report, provenance.json
 hf download uniprot/uniprotkb-parquet --repo-type dataset --revision $R --local-dir . --include "$R/*"
 ```
 
-- Each `--include` takes one pattern; `*` also matches `/`.
-- Mirrors should check for `RELEASE_COMPLETE` next to `lake/` first: it means the release is complete.
-- **Check a downloaded `lake/`:** `(cd lake && sha256sum -c --quiet SHA256SUMS.txt)`, or the `grep` form above for a tier (`'review_status=swissprot/'` for Swiss-Prot only).
-- **Check a full mirror of the release directory:** `provenance.json` records the size and SHA-256 of every file beside `lake/`.
-- **Without downloading:** `connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")` reads only the byte ranges a query needs (`@2026_04` pins the tag; the path after it is the release directory); use the two-step accession lookup for point queries.
+- Each `--include` takes one pattern, and `*` also matches `/`.
+- **Check a download** with `(cd lake && sha256sum -c --quiet SHA256SUMS.txt)` for the whole lake, or with the `grep` form above for a tier (`'review_status=swissprot/'` for Swiss-Prot only).
+- **Mirrors** should copy a release only once `RELEASE_COMPLETE` is there, as it is written last. `provenance.json` records the size and SHA-256 of every file next to `lake/`. It also lists `sorted.jsonl.zst`, the pipeline's JSON input, which is not published. 2026_04's provenance predates the client copies, so it does not list them.
 
 ---
 
 ## What a release contains
 
-Each release is a full rebuild into its own directory; other releases are not touched.
+Each release is a full rebuild in its own directory. Other releases are not touched.
 
 ```
-<outdir>/<release>/
-  lake/                     the six tables + manifest.json, datapackage.json, LICENSE,
-                            SHA256SUMS.txt, RELEASE.metalink
-  sorted.jsonl.zst          the source data as sorted JSON lines
-  SCHEMA.md                 this release's schema: every column, type, source path, description
-  uniprot_parquet.py        the client and views this release was built with (copies of this
-  setup_views.sql           repository's, recorded in provenance.json)
+<release>/
+  lake/                     the six tables, plus manifest.json, datapackage.json, LICENSE,
+                            SHA256SUMS.txt and RELEASE.metalink
+  SCHEMA.md                 every column, with its type, source path and description
+  uniprot_parquet.py        the client this release was built and tested with
+  setup_views.sql
   validation_report.txt     the validator's report (also as validation_report.json)
-  provenance.json           the source dump (name, size, SHA-256, counts), pipeline commit, tool
-                            versions, run parameters, row counts, and the size and SHA-256
-                            of every file published beside lake/
-  RELEASE_COMPLETE          written last, only if validation passed and the published
-                            copy matches its checksums
+  provenance.json           the source data, pipeline commit, tool versions, run parameters,
+                            row counts, and the size and SHA-256 of every file next to lake/
+  RELEASE_COMPLETE          written last, only if validation passed and every file matches
+                            its checksum
 ```
 
-- **`manifest.json`**: every Parquet file with its size, SHA-256, MD5 and organism_id range; every table's schema, row count, sort order, partitioning, keys and column categories (`shortcut`, `source`). Enough for tools and LLM agents to find data and write correct joins without scanning files.
-- **`datapackage.json`**: a [Frictionless Data Package](https://specs.frictionlessdata.io/data-package/) with every column's Arrow type, nullability and description, primary and foreign keys, licensing and provenance.
-- **Parquet footers**: release, `schema_version`, licence and zstd level; every field has its description, category and source path.
-- **`SHA256SUMS.txt`** (`sha256sum -c` format) covers the whole lake; **`RELEASE.metalink`** (Metalink 4) lists the same files with sizes and SHA-256/MD5 hashes.
-- **`LICENSE`**: the CC BY 4.0 text with a header naming UniProtKB as the source, so a copied directory keeps its terms.
+- **`manifest.json`** lists every Parquet file with its size, checksums and `organism_id` range, and every table's schema, row count, sort order, partitioning and keys. Tools and LLM agents can use it to find data and write correct joins without scanning files.
+- **`datapackage.json`** is a [Frictionless Data Package](https://specs.frictionlessdata.io/data-package/): every column's type, nullability and description, primary and foreign keys, licence and provenance.
+- **Parquet footers** record the release, `schema_version` and licence, and every column's description, category and source path.
+- **`SHA256SUMS.txt`** (`sha256sum -c` format) covers the whole lake. **`RELEASE.metalink`** (Metalink 4) lists the same files with sizes and SHA-256 and MD5 hashes.
+- **`LICENSE`** is the CC BY 4.0 text, headed with UniProtKB as the source, so a copied directory keeps its terms.
 
 ## Schema versioning
 
-`schema_version` (in `manifest.json`, `datapackage.json` and every Parquet footer) is a semver of the **shortcut** columns and the layout, independent of the UniProt release. Current: 0.1.0.
+`schema_version` versions the shortcut columns and the layout, not UniProt's data. It is in `manifest.json`, `datapackage.json` and every Parquet footer. Current: 0.1.0.
 
-**The lake is in beta, so the version is 0.x and any release may change the schema.** A breaking change bumps the minor version, anything else the patch version:
+**During the beta (0.x), any release may change the schema.** A breaking change bumps the minor version; anything else bumps the patch:
 
-- **Minor (breaking):** a shortcut column renamed, removed or retyped; a table renamed or removed; a partition or sort-order change; a change in the NULL / empty-list convention.
-- **Patch:** a shortcut column or a table added; a new manifest key; a bug fix that changes values but not the schema; compression or file-size changes; documentation.
+- **Minor (breaking):** a shortcut column renamed, removed or retyped; a table renamed or removed; a change to partitioning or sort order; a change in how NULLs and empty lists are stored.
+- **Patch:** a shortcut column or table added; a new manifest key; a bug fix that changes values but not the schema; compression or file-size changes; documentation.
 
-1.0.0 will mark the end of the beta. From then on, a breaking change bumps the major version, an addition the minor and anything else the patch.
+1.0.0 will end the beta. From then on, a breaking change bumps the major version, an addition the minor, and anything else the patch.
 
-Source columns follow UniProt's JSON and never change the schema version. Each release's validation report lists every table and column added, removed or retyped since the previous release, marks shortcut changes, and flags a shortcut change, or a table added or removed, without a `schema_version` bump; it never fails a release. `manifest.json`'s integer `version` is the manifest *format* version.
+Source columns follow UniProt's JSON and do not change `schema_version`. Each release's validation report lists the tables and columns added, removed or retyped since the previous release. (`manifest.json`'s integer `version` is the version of the manifest's format.)
 
 ---
 
 ## This repository
 
-The lake is built by UniProt's pipeline, which is maintained separately; each release's `provenance.json` names the pipeline commit that built it. This repository is exported from the pipeline's, together with a small test lake the pipeline built (`tests/fixtures/lake/`), so a change made here directly is overwritten by the next export: please [open an issue](https://github.com/ebi-uniprot/uniprot-parquet/issues) instead.
+This repository is exported from UniProt's pipeline, which builds the lake and is maintained separately. Changes made here directly are overwritten by the next export, so please [open an issue](https://github.com/ebi-uniprot/uniprot-parquet/issues) instead. Each release's `provenance.json` names the pipeline commit that built it. `tests/fixtures/lake/` is a 52-entry test lake built by the pipeline.
 
 ```bash
 pip install "duckdb>=1.5" pytest
-python -m pytest tests/ -v          # the client on the test lake: full and partial copies, every SQL example in this README
-ruff check . && mypy                # lint, and strict type checking (config in pyproject.toml)
+python -m pytest tests/ -v          # the client on the test lake, including every SQL example in this README
+ruff check . && mypy                # lint and strict type checking (configured in pyproject.toml)
 ```
 
 ## Licence and citation
 
-The client is MIT-licensed (`LICENSE`). UniProtKB data is CC BY 4.0; every lake carries the licence text and every Parquet footer names it. `CITATION.cff` has the entry for this software and the UniProt Consortium's current paper as `preferred-citation`.
+The client is MIT-licensed (`LICENSE`). UniProtKB data is CC BY 4.0: every lake includes the licence text, and every Parquet footer names it. To cite, see `CITATION.cff`: it covers this software, with the UniProt Consortium's current paper as the preferred citation.
