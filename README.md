@@ -1,6 +1,6 @@
 # UniProtKB Parquet
 
-[![CI](https://github.com/ebi-uniprot/uniprot-parquet/actions/workflows/ci.yml/badge.svg)](https://github.com/ebi-uniprot/uniprot-parquet/actions/workflows/ci.yml)
+[![CI](https://github.com/ebi-uniprot/uniprotkb-parquet/actions/workflows/ci.yml/badge.svg)](https://github.com/ebi-uniprot/uniprotkb-parquet/actions/workflows/ci.yml)
 
 UniProtKB as Parquet tables, which DuckDB, Polars, pandas, Spark, R and any other Parquet reader can query. The tables hold all of UniProt's data: every entry can be rebuilt exactly. Releases are on Hugging Face as [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet) (beta).
 
@@ -488,7 +488,7 @@ Source columns follow UniProt's JSON and do not change `schema_version`. Each re
 
 ## This repository
 
-This repository is exported from UniProt's pipeline, which builds the lake and is maintained separately. Changes made here directly are overwritten by the next export, so please [open an issue](https://github.com/ebi-uniprot/uniprot-parquet/issues) instead. Each release's `provenance.json` names the pipeline commit that built it. `tests/fixtures/lake/` is a 52-entry test lake built by the pipeline.
+This repository is exported from UniProt's pipeline, which builds the lake and is maintained separately. Changes made here directly are overwritten by the next export, so please [open an issue](https://github.com/ebi-uniprot/uniprotkb-parquet/issues) instead. Each release's `provenance.json` names the pipeline commit that built it. `tests/fixtures/lake/` is a 52-entry test lake built by the pipeline.
 
 ```bash
 pip install "duckdb>=1.5" pytest

@@ -4,7 +4,7 @@ type: software
 title: uniprot-parquet
 abstract: "Pipeline that converts the UniProtKB JSON release into a sorted, validated Parquet data lake holding UniProt's JSON one column per key, beside typed shortcut columns, with a Python client."
 license: MIT
-repository-code: "https://github.com/ebi-uniprot/uniprot-parquet"
+repository-code: "https://github.com/ebi-uniprot/uniprotkb-parquet"
 authors:
   - name: "The UniProt Consortium"
     website: "https://www.uniprot.org"

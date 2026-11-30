@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ebi-uniprot/uniprot-parquet"
+Homepage = "https://github.com/ebi-uniprot/uniprotkb-parquet"
 Data = "https://huggingface.co/datasets/uniprot/uniprotkb-parquet"
 
 [tool.setuptools]
