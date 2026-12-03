@@ -25,9 +25,11 @@ That's it. The returned object is a standard duckdb.DuckDBPyConnection
 with six views (entries, features, xrefs, comments, publications, accession_map)
 and seven macros ready to use.
 
-Each release publishes the copy of this file it was built with, beside its
-lake/ (e.g. 2026_04/uniprot_parquet.py); use that one.  connect() warns when a
-lake's schema_version is not one this copy was written for.
+Get this file from https://github.com/ebi-uniprot/uniprotkb-parquet at the tag
+for your lake's schema: v0.1 for a lake whose schema_version (manifest.json,
+or the dataset card) is 0.1.x.  v0.1 always holds the newest client for that
+schema; v0.1.0, v0.1.1, ... are fixed versions.  connect() warns when a lake's
+schema_version is not one this copy was written for, and names the tag to use.
 
 Requirements: pip install duckdb
 """
@@ -61,6 +63,14 @@ TABLE_NAMES = ["entries", "features", "xrefs", "comments", "publications", "acce
 # on a lake it is not compatible with: during the 0.x beta another minor
 # version (0.1 vs 0.2) is a breaking change; from 1.0, another major version.
 SCHEMA_VERSION = "0.1.0"
+
+# This client's version, and its fixed tag in the public repository
+# (v<__version__>).  Its major.minor is the schema it reads (SCHEMA_VERSION's,
+# so the floating tag v<major>.<minor> names it); the patch counts this
+# client's own fixes.
+__version__ = "0.1.0"
+
+CLIENT_URL = "https://raw.githubusercontent.com/ebi-uniprot/uniprotkb-parquet/v{tag}/uniprot_parquet.py"
 
 
 def _schema_compatible(lake_version: str, client_version: str = SCHEMA_VERSION) -> bool:
@@ -308,10 +318,11 @@ def connect(
     m = _read_manifest(base)
     lake_version = (m or {}).get("schema_version")
     if lake_version and not _schema_compatible(str(lake_version)):
+        tag = ".".join(str(lake_version).split(".")[:2])
         warnings.warn(
-            f"{base} has schema_version {lake_version}, but this uniprot_parquet.py was written for "
-            f"{SCHEMA_VERSION}: views and macros may fail or mislead.  Use the uniprot_parquet.py "
-            f"published with that release, in the directory that holds lake/.",
+            f"{base} has schema_version {lake_version}, but this uniprot_parquet.py ({__version__}) was "
+            f"written for {SCHEMA_VERSION}: views and macros may fail or mislead.  Use the client for "
+            f"schema {tag}: {CLIENT_URL.format(tag=tag)}",
             stacklevel=2)
     if m is None:
         for table in TABLE_NAMES:

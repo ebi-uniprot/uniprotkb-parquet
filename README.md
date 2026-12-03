@@ -6,11 +6,13 @@ UniProtKB as Parquet tables, which DuckDB, Polars, pandas, Spark, R and any othe
 
 This repository holds this guide, a single-file DuckDB client (`uniprot_parquet.py`) and its plain-SQL equivalent (`setup_views.sql`). Both add views and helper macros over the tables.
 
+We welcome feedback from everyone who uses the data, on GitHub or Hugging Face: see [Feedback](#feedback).
+
 ## Quick start
 
 ```bash
 pip install -U duckdb
-curl -LO https://huggingface.co/datasets/uniprot/uniprotkb-parquet/resolve/2026_04/2026_04/uniprot_parquet.py
+curl -LO https://raw.githubusercontent.com/ebi-uniprot/uniprotkb-parquet/v0.1/uniprot_parquet.py
 ```
 
 ```python
@@ -20,7 +22,7 @@ con = connect("hf://datasets/uniprot/uniprotkb-parquet@2026_04/2026_04/lake")   
 con.sql("SELECT accession, gene_primary, protein_name_primary FROM entries WHERE organism_id = 9606 LIMIT 5").show()
 ```
 
-The first `connect()` over the network takes 15–30 seconds. `@2026_04` pins the release's git tag. To work offline, see [Download](#download).
+The first `connect()` over the network takes 15–30 seconds. `@2026_04` pins the data release, and `v0.1` is the client for its schema (see [Releases](#releases)). To work offline, see [Download](#download).
 
 ---
 
@@ -272,7 +274,7 @@ An `entries` row's source columns are the entry's JSON. A child row's are one el
 
 `uniprot_parquet.py` is one file, and its only dependency is DuckDB. `connect()` creates a view per table and seven helper macros, and loads DuckDB's httpfs extension for remote lakes.
 
-Each release publishes the client it was built with, next to `lake/`. Use that copy: `main` follows the latest schema, and `connect()` warns when a lake's `schema_version` is not the one the client was written for (see [Schema versioning](#schema-versioning)).
+Get the client for your release's schema from this repository's tags: `v0.1` for schema 0.1.x (see [Releases](#releases)). `v0.1` always holds the newest client for that schema, and `v0.1.0`, `v0.1.1`, ... are fixed versions to pin. `main` follows the latest schema. `connect()` warns when a lake's `schema_version` is not the one the client was written for, and names the tag to use.
 
 ```python
 from uniprot_parquet import connect
@@ -291,7 +293,7 @@ con.sql("SELECT * FROM entries WHERE reviewed = true AND organism_id = 9606 AND 
 
 ### setup_views.sql
 
-The same views and macros in plain SQL, for any DuckDB client. Replace `${BASE}` with the lake's path:
+The same views and macros in plain SQL, for any DuckDB client. Get it from the same tag as the client (`curl -LO https://raw.githubusercontent.com/ebi-uniprot/uniprotkb-parquet/v0.1/setup_views.sql`) and replace `${BASE}` with the lake's path:
 
 ```python
 import duckdb
@@ -416,6 +418,16 @@ con.sql("""
 
 ---
 
+## Releases
+
+| Release | UniProtKB release | Schema | Client |
+| --- | --- | --- | --- |
+| [`2026_04`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet/tree/2026_04/2026_04) | 2026_04 | 0.1.0 | [`v0.1`](https://github.com/ebi-uniprot/uniprotkb-parquet/tree/v0.1) |
+
+Each release is a git tag of the Hugging Face dataset, and its schema is in its `lake/manifest.json`. The examples in this guide use the latest release; for another, change `2026_04`. To list the releases from Python: `huggingface_hub.list_repo_refs("uniprot/uniprotkb-parquet", repo_type="dataset").tags`.
+
+---
+
 ## Download
 
 Each release is a directory of [`uniprot/uniprotkb-parquet`](https://huggingface.co/datasets/uniprot/uniprotkb-parquet) (`2026_04/`, laid out as [below](#what-a-release-contains)) and a git tag of the same name. Pin the tag: the schema may change between releases (see [Schema versioning](#schema-versioning)).
@@ -456,11 +468,12 @@ Each release is a full rebuild in its own directory. Other releases are not touc
   lake/                     the six tables, plus manifest.json, datapackage.json, LICENSE,
                             SHA256SUMS.txt and RELEASE.metalink
   SCHEMA.md                 every column, with its type, source path and description
-  uniprot_parquet.py        the client this release was built and tested with
-  setup_views.sql
+  uniprot_parquet.py        2026_04 only: copies of the client it was built with (v0.1);
+  setup_views.sql           later releases name their client in provenance.json instead
   validation_report.txt     the validator's report (also as validation_report.json)
   provenance.json           the source data, pipeline commit, tool versions, run parameters,
-                            row counts, and the size and SHA-256 of every file next to lake/
+                            row counts, the client (version, tag, SHA-256), and the size and
+                            SHA-256 of every file next to lake/
   RELEASE_COMPLETE          written last, only if validation passed and every file matches
                             its checksum
 ```
@@ -486,9 +499,16 @@ Source columns follow UniProt's JSON and do not change `schema_version`. Each re
 
 ---
 
+## Feedback
+
+The lake is in beta, and your feedback shapes it: questions, problems, columns you expected but couldn't find, queries that were slow or awkward, values that don't match the UniProt website or REST API, and ideas. Use whichever site you prefer:
+
+- **GitHub:** [issues](https://github.com/ebi-uniprot/uniprotkb-parquet/issues) for bugs and requests, [discussions](https://github.com/ebi-uniprot/uniprotkb-parquet/discussions) for questions and ideas.
+- **Hugging Face:** the dataset's [Community tab](https://huggingface.co/datasets/uniprot/uniprotkb-parquet/discussions).
+
 ## This repository
 
-This repository is exported from UniProt's pipeline, which builds the lake and is maintained separately. Changes made here directly are overwritten by the next export, so please [open an issue](https://github.com/ebi-uniprot/uniprotkb-parquet/issues) instead. Each release's `provenance.json` names the pipeline commit that built it. `tests/fixtures/lake/` is a 52-entry test lake built by the pipeline.
+This repository is exported from UniProt's pipeline, which builds the lake and is maintained separately. Changes made here directly are overwritten by the next export, so please suggest changes through an [issue](https://github.com/ebi-uniprot/uniprotkb-parquet/issues) instead. Each release's `provenance.json` names the pipeline commit that built it. `tests/fixtures/lake/` is a 52-entry test lake built by the pipeline.
 
 ```bash
 pip install "duckdb>=1.5" pytest

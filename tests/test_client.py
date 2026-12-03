@@ -131,6 +131,13 @@ def _pipeline() -> types.ModuleType:
     return importlib.import_module("parquet_transform")
 
 
+def test_client_version_follows_its_schema() -> None:
+    """The client's major.minor is the schema's: the floating tag v<major>.<minor>
+    that the docs point at is the one that holds this client."""
+    assert up.__version__.split(".")[:2] == up.SCHEMA_VERSION.split(".")[:2]
+    assert len(up.__version__.split(".")) == 3
+
+
 def test_client_schema_version_is_the_pipelines() -> None:
     """The client says which schema it was written for: bump it with the pipeline's
     (skipped in the public repository, which has no pipeline)."""
@@ -158,7 +165,9 @@ def test_connect_warns_on_another_schema_version(full_lake: str, tmp_path: pathl
     m = json.loads((lake / "manifest.json").read_text())
     m["schema_version"] = "0.99.0"
     (lake / "manifest.json").write_text(json.dumps(m))
-    with pytest.warns(UserWarning, match=r"schema_version 0\.99\.0, but this uniprot_parquet\.py was written for"):
+    with pytest.warns(UserWarning, match=r"schema_version 0\.99\.0, but this uniprot_parquet\.py .* "
+                                         r"Use the client for schema 0\.99: https://raw\.githubusercontent\.com/"
+                                         r"ebi-uniprot/uniprotkb-parquet/v0\.99/uniprot_parquet\.py"):
         con = up.connect(str(lake))
     assert _scalar(con.sql("SELECT count(*) FROM entries")) > 0   # a warning, not a refusal
 
